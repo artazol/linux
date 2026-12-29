@@ -7416,10 +7416,16 @@ int dcp_hdr_metadata_set(struct apple_dcp *dcp, const struct hdr_output_metadata
  * Local: send the compositor's HDR static metadata to external displays (1),
  * or never start the InfoFrame, as before metadata support (0). KWin fills
  * every field with the EDID's MaxFALL, and a display that trusts it clips PQ.
+ * Over HDMI the InfoFrame is what switches the display to PQ, so it has to go:
+ * with hdr_luminance=0 it goes with its luminance fields 0, "unknown" in
+ * CTA-861.3, and the display tone maps to its own peak.
  */
 static bool hdr_metadata = true;
 module_param(hdr_metadata, bool, 0644);
 MODULE_PARM_DESC(hdr_metadata, "Send HDR static metadata (DRM InfoFrame) to external displays");
+static bool hdr_luminance = true;
+module_param(hdr_luminance, bool, 0644);
+MODULE_PARM_DESC(hdr_luminance, "Pass the compositor's mastering, MaxCLL and MaxFALL luminance (0: send them as unknown)");
 
 static void dcp_hdr_metadata_sync(struct apple_dcp *dcp, struct drm_crtc *crtc,
 				  struct drm_atomic_commit *commit)
@@ -7441,6 +7447,16 @@ static void dcp_hdr_metadata_sync(struct apple_dcp *dcp, struct drm_crtc *crtc,
 	hdr = conn_state->hdr_output_metadata ? conn_state->hdr_output_metadata->data : NULL;
 	if (!hdr || hdr->hdmi_metadata_type1.eotf == HDMI_EOTF_TRADITIONAL_GAMMA_SDR) {
 		dcp_hdr_infoframe_stop(dcp, false);
+		return;
+	}
+	if (!READ_ONCE(hdr_luminance)) {
+		struct hdr_output_metadata unknown = *hdr;
+
+		unknown.hdmi_metadata_type1.max_display_mastering_luminance = 0;
+		unknown.hdmi_metadata_type1.min_display_mastering_luminance = 0;
+		unknown.hdmi_metadata_type1.max_cll = 0;
+		unknown.hdmi_metadata_type1.max_fall = 0;
+		dcp_hdr_metadata_set(dcp, &unknown, false);
 		return;
 	}
 	dcp_hdr_metadata_set(dcp, hdr, false);
