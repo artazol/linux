@@ -233,4 +233,9 @@
 	};
 };
 
+/* The video decoder snoops the CPU caches, as on T6031. */
+&avd {
+	dma-coherent;
+};
+
 #include "macbook-pro-16-lcd-camera-cutout.dtsi"
