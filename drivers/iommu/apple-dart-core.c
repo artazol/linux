@@ -5697,8 +5697,10 @@ static const __be32 *apple_dart_ave_iommu_tuple(const __be32 *prop, int len,
 /*
  * Aura describes the AVE's preloaded TEXT and DATA, in that order.
  * The generic OF reservations ask for RW on both. Narrow the exact TEXT
- * mapping of the one T6031 build known not to write its own code before
- * the core installs it, so the encoder cannot rewrite its firmware.
+ * mapping of the 27.2 builds known not to write their own code before
+ * the core installs it, so the encoder cannot rewrite its firmware:
+ * T6031's, and the 14-core T6034's (it inherits the T6031 nodes but
+ * runs its own build), which the encoder driver also requires read-only.
  */
 static void apple_dart_ave_text_prot(struct device *dev, struct list_head *head)
 {
@@ -5713,7 +5715,8 @@ static void apple_dart_ave_text_prot(struct device *dev, struct list_head *head)
 
 	if (!of_device_is_compatible(np, "apple,t6031-ave") ||
 	    of_property_read_string(np, "aurora,ave-text-crc32", &crc) ||
-	    kstrtou32(crc, 16, &build) || build != 0xd9f7ebdf)
+	    kstrtou32(crc, 16, &build) ||
+	    (build != 0xd9f7ebdf && build != 0xf8a96367))
 		return;
 
 	text = of_parse_phandle(np, "memory-region", 0);
