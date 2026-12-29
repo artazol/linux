@@ -4564,6 +4564,23 @@ void dcp_hotplug(struct work_struct *work)
 				 "failed to retrain active CRTC after hotplug: %d\n",
 				 ret);
 			dcp_link_recovery_schedule(dcp);
+			/*
+			 * A DP-to-HDMI converter that blinks HPD while it powers up
+			 * after a wake can take the power cycle with its HPD low:
+			 * it fails, and nothing retrains once HPD is back, as its
+			 * return finds no valid mode to call the link active with.
+			 * The compositor's modesets then hit the firmware's
+			 * "Already set" path, and the display stays dark until
+			 * the converter drops HPD again (J516m: ten seconds).
+			 * Power cycle once more a second later, within the
+			 * retrain window of dcp_hotplug_retrain_allowed().
+			 */
+			if (hdmi_cycle) {
+				WRITE_ONCE(dcp->hdmi_hpd_retrain, true);
+				mod_delayed_work(system_freezable_wq,
+						 &dcp->hotplug_retrain_retry_wq,
+						 msecs_to_jiffies(1000));
+			}
 		}
 	}
 

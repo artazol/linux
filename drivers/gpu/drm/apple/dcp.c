@@ -4519,8 +4519,19 @@ static void dcp_hotplug_retrain_retry_work(struct work_struct *work)
 					     hotplug_retrain_retry_wq);
 	struct apple_connector *connector = READ_ONCE(dcp->connector);
 
-	if (connector && READ_ONCE(connector->connected))
-		schedule_work(&connector->hotplug_wq);
+	if (!connector || !READ_ONCE(connector->connected))
+		return;
+	/*
+	 * A fixed HDMI power cycle asked again after a failed one: the
+	 * compositor's modeset since may have left the mode called valid on a
+	 * link the converter never trained. Invalidate it, as the HPD return
+	 * that asks for the first one does (dcp_hdmi_connect_fixed()).
+	 */
+	if (READ_ONCE(dcp->hdmi_hpd_retrain)) {
+		dev_info(dcp->dev, "HDMI: power cycling the CRTC again after a failed retrain\n");
+		dcp_mode_invalidate(&dcp->mode_state);
+	}
+	schedule_work(&connector->hotplug_wq);
 }
 
 static void dcp_typec_reconnect_work(struct work_struct *work)
