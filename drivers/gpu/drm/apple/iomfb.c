@@ -7412,12 +7412,23 @@ int dcp_hdr_metadata_set(struct apple_dcp *dcp, const struct hdr_output_metadata
  * Going back to SDR is a mode set that first stops the InfoFrame
  * (dcp_hdr_infoframe_stop()).
  */
+/*
+ * Local: send the compositor's HDR static metadata to external displays (1),
+ * or never start the InfoFrame, as before metadata support (0). KWin fills
+ * every field with the EDID's MaxFALL, and a display that trusts it clips PQ.
+ */
+static bool hdr_metadata = true;
+module_param(hdr_metadata, bool, 0644);
+MODULE_PARM_DESC(hdr_metadata, "Send HDR static metadata (DRM InfoFrame) to external displays");
+
 static void dcp_hdr_metadata_sync(struct apple_dcp *dcp, struct drm_crtc *crtc,
 				  struct drm_atomic_commit *commit)
 {
 	const struct drm_connector_state *conn_state;
 	const struct hdr_output_metadata *hdr;
 
+	if (!READ_ONCE(hdr_metadata))
+		return;
 	if (!dcp->output_hdr || READ_ONCE(dcp->crashed) ||
 	    !dcp_hdr_metadata_live(to_apple_crtc(crtc)->dcp))
 		return;
