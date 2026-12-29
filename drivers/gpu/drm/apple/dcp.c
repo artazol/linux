@@ -5643,6 +5643,7 @@ MODULE_PARM_DESC(panel_hdr,
 static const char * const dcp_panel_hdr_seen[] = {
 	"apple,j414s",		/* firmware 27.2 */
 	"apple,j516c",		/* firmware 27.2, linux#5675 */
+	"apple,j516m",		/* firmware 27.2: J516C's J516S panel and DCP image */
 	"apple,j714s",		/* firmware 27.2 */
 	"apple,j716c",		/* firmware 27.2 */
 };
