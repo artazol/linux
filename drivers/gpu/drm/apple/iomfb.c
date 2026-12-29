@@ -32,6 +32,14 @@
 #include <linux/unaligned.h>
 #include <linux/vmalloc.h>
 
+/*
+ * Local: with the "notch" policy shown, list the notch-free modes next to the
+ * full ones, so a compositor can pick either without the policy changing.
+ */
+static bool notch_both;
+module_param(notch_both, bool, 0644);
+MODULE_PARM_DESC(notch_both, "With the notch shown, also offer the notch-free modes");
+
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_color_mgmt.h>
@@ -5736,8 +5744,13 @@ edid_done:
 
 		/* A timing without a twin is offered as it is. */
 		if ((modes[i].notch_free || modes[i].notch_twin) &&
-		    !dcp_notch_offer(modes[i].notch_free, effective, full_fits, &preferred))
-			continue;
+		    !dcp_notch_offer(modes[i].notch_free, effective, full_fits, &preferred)) {
+			/* Local: with the notch shown, its notch-free twins too. */
+			if (!(READ_ONCE(notch_both) && modes[i].notch_free &&
+			      effective == DCP_NOTCH_SHOWN && full_fits))
+				continue;
+			preferred = false;
+		}
 
 		mode = drm_mode_duplicate(dev, &modes[i].mode);
 		if (!mode) {
