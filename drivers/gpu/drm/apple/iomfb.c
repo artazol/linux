@@ -11170,6 +11170,16 @@ void iomfb_free_shmem(struct apple_dcp *dcp)
 }
 
 /*
+ * Local: parameter 6 at 2.0 doubles the linear light of the compositor's
+ * absolute-nit PQ buffers on a J516m (MSI MPG 274U, over HDMI and Type-C
+ * alike: blown out), as the release kernel noted when it kept it at 1.0.
+ * hdr_pq_ratio2=0 keeps it at 1.0; it takes effect at the next mode set.
+ */
+static bool hdr_pq_ratio2 = true;
+module_param(hdr_pq_ratio2, bool, 0644);
+MODULE_PARM_DESC(hdr_pq_ratio2, "Send macOS's 2.0 IOMFB parameter 6 in PQ modes (0: unity, as the release kernel)");
+
+/*
  * The IOMFB parameters macOS sends to an external display after each mode set,
  * in 16.16 fixed point: parameter 3 at 1.0, and parameter 6 at 1.0 for an SDR
  * colour mode or 2.0 for a PQ (HDR) one.  Fills @out[0] and @out[1].
@@ -11179,7 +11189,8 @@ void iomfb_external_hdr_hint_values(bool pq, struct iomfb_property out[2])
 	out[0].id = 3;
 	out[0].value = 1U << 16;			/* 1.0 */
 	out[1].id = 6;
-	out[1].value = pq ? (2U << 16) : (1U << 16);	/* 2.0 PQ, 1.0 SDR */
+	out[1].value = pq && READ_ONCE(hdr_pq_ratio2) ?
+		       (2U << 16) : (1U << 16);	/* 2.0 PQ, 1.0 SDR */
 }
 
 #if IS_ENABLED(CONFIG_DRM_APPLE_PARSER_KUNIT_TEST)
