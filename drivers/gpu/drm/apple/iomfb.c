@@ -7423,6 +7423,15 @@ int dcp_hdr_metadata_set(struct apple_dcp *dcp, const struct hdr_output_metadata
 static bool hdr_metadata = true;
 module_param(hdr_metadata, bool, 0644);
 MODULE_PARM_DESC(hdr_metadata, "Send HDR static metadata (DRM InfoFrame) to external displays");
+/*
+ * Local: firmware 27.2's colour manager mode 0, which an external non-Type-C
+ * output gets for PQ, clips the fixed HDMI port of a J516m (its DP2HDMI
+ * converter) as it does Type-C DisplayPort. With hdmi_pq_curves=1 it gets the
+ * Type-C path instead: the firmware's mode and the PQ output curves.
+ */
+bool dcp_hdmi_pq_curves;
+module_param_named(hdmi_pq_curves, dcp_hdmi_pq_curves, bool, 0644);
+MODULE_PARM_DESC(hdmi_pq_curves, "PQ on the HDMI port by output curves, as on Type-C, not colour manager mode 0");
 static bool hdr_luminance = true;
 module_param(hdr_luminance, bool, 0644);
 MODULE_PARM_DESC(hdr_luminance, "Pass the compositor's mastering, MaxCLL and MaxFALL luminance (0: send them as unknown)");

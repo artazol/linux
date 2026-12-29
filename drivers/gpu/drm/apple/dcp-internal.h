@@ -2739,6 +2739,7 @@ int dcp_v27_upload_prc_cal_locked(struct apple_dcp *dcp, bool during_wake);
 void iomfb_v27_prc_restarted(struct apple_dcp *dcp);
 int dcp_clear_pq_curves(struct apple_dcp *dcp);
 int dcp_set_pq_curves(struct apple_dcp *dcp);
+extern bool dcp_hdmi_pq_curves;
 
 static inline bool dcp_v27_prc_cal_needed(const struct apple_dcp *dcp)
 {

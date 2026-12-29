@@ -5506,7 +5506,7 @@ int DCP_FW_NAME(iomfb_modeset)(struct apple_dcp *dcp,
 	 */
 	if (dcp->fw_compat == DCP_FIRMWARE_V_27_0 && !dcp_has_panel(dcp) && !paired &&
 	    dcp->output_pq) {
-		if (dcp_is_typec_output(dcp)) {
+		if (dcp_is_typec_output(dcp) || READ_ONCE(dcp_hdmi_pq_curves)) {
 			ret = dcp_set_pq_curves(dcp);
 			if (ret)
 				return ret;
