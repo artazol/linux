@@ -107,6 +107,15 @@ struct dcp_session_ref {
 	struct iommu_group *group;
 };
 
+/*
+ * Local: T6031/T6034 external engines take part in merged (dual-pipe) modes,
+ * as T6050's do, so a mode one engine's clock limit drops (J516m: 4K@160)
+ * can be driven by two. Untested on this family.
+ */
+static bool t6031_dual_pipe;
+module_param(t6031_dual_pipe, bool, 0444);
+MODULE_PARM_DESC(t6031_dual_pipe, "Lend T6031-family external display engines for dual-pipe modes (untested)");
+
 static LIST_HEAD(dcp_retained_sessions);
 static DEFINE_SPINLOCK(dcp_retained_sessions_lock);
 
@@ -2271,6 +2280,8 @@ VISIBLE_IF_KUNIT void dcp_swap_watchdog(struct work_struct *work)
 		dev_warn(dcp->dev, "adaptive swap timed out, restoring fixed refresh\n");
 	}
 	dev_warn(dcp->dev, "swap not completed, retraining the display\n");
+	if (READ_ONCE(dcp->peer_frames.active))
+		dcp_peer_give_up(dcp, -ETIMEDOUT);
 	dcp_mode_invalidate(&dcp->mode_state);
 	dcp_indicator_swap_abort(dcp);
 	dcp_drm_crtc_vblank(dcp->crtc);
@@ -11525,6 +11536,12 @@ static int dcp_platform_probe_pipe(struct platform_device *pdev)
 	if (fw_compat == DCP_FIRMWARE_V_27_0 &&
 	    of_device_is_compatible(dev->of_node, "apple,t8132-dcp"))
 		dcp->hw = apple_dcp_hw_t8132_v27;
+	/* Local, untested: lend T6031-family external engines for merged modes. */
+	if (fw_compat == DCP_FIRMWARE_V_27_0 && t6031_dual_pipe &&
+	    of_device_is_compatible(dev->of_node, "apple,t6031-dcpext")) {
+		dcp->hw.v27_dual_pipe_peer = true;
+		dev_info(dev, "dual-pipe peer allocation on (appledrm.t6031_dual_pipe)\n");
+	}
 	dcp_set_xrgb_alpha(dcp, fw_compat);
 	/* Without a static layout the stop needs a device tree power layout. */
 	if (dcp->hw.s2r && !dcp->hw.s2r_layout &&

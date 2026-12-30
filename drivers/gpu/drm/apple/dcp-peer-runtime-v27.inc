@@ -297,6 +297,8 @@ bool dcp_peer_mode_limited_v27(struct apple_dcp *dcp, u32 clock_khz)
 {
 	if (!dcp_peer_needs_pair_v27(dcp, clock_khz))
 		return false;
+	if (READ_ONCE(dcp_peer_given_up))
+		return true;
 	guard(mutex)(&dcp_peer_lock);
 	return dcp_peer_limited_locked(dcp, NULL, NULL);
 }

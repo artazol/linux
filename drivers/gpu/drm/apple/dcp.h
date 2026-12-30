@@ -80,6 +80,9 @@ bool dcp_peer_needs_pair_v27(struct apple_dcp *dcp, u32 clock_khz);
 bool dcp_peer_mode_limited_v27(struct apple_dcp *dcp, u32 clock_khz);
 bool dcp_peer_may_pair_v27(struct apple_dcp *dcp);
 u32 dcp_peer_split_width_v27(struct apple_dcp *dcp);
+extern bool dcp_peer_given_up;
+bool dcp_peer_secondary(struct apple_dcp *dcp);
+void dcp_peer_give_up(struct apple_dcp *dcp, int err);
 void dcp_peer_limit_update_v27(struct drm_device *drm);
 #define DCP_PEER_RECALL_POLL_MS	1000
 bool dcp_peer_lent_v27(struct apple_dcp *dcp, bool *active);

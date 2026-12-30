@@ -15,6 +15,7 @@
 #include <drm/drm_crtc.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_modeset_lock.h>
+#include <drm/drm_probe_helper.h>
 
 #include "afk.h"
 #include "connector.h"
@@ -180,6 +181,63 @@ void dcp_peer_limit_update_v27(struct drm_device *drm)
 	}
 }
 
+/* LOCAL experiment: the answer to the firmware's tiling param 11, -1 the default 0. */
+static int peer_param11 = 1;
+module_param(peer_param11, int, 0644);
+
+/* LOCAL: a paired mode set failed this boot: no more pairs, no paired modes. */
+bool dcp_peer_given_up;
+
+/*
+ * LOCAL: the second engine of a fixed pair (its apple,dual-pipe-peer has the
+ * lower dcpext number: dcpext2 for dcpext1, dcpext3 for dcpext0).
+ */
+bool dcp_peer_secondary(struct apple_dcp *dcp)
+{
+	struct device_node *np = dcp->dev->of_node, *peer;
+	int me, other;
+
+	peer = of_parse_phandle(np, "apple,dual-pipe-peer", 0);
+	if (!peer)
+		return false;
+	me = of_alias_get_id(np, "dcpext");
+	other = of_alias_get_id(peer, "dcpext");
+	of_node_put(peer);
+	return me >= 0 && other >= 0 && other < me;
+}
+static void dcp_peer_give_up_work(struct work_struct *work);
+static DECLARE_WORK(dcp_peer_give_up_wq, dcp_peer_give_up_work);
+static struct drm_device *dcp_peer_give_up_drm;
+
+static void dcp_peer_give_up_work(struct work_struct *work)
+{
+	struct drm_device *drm = READ_ONCE(dcp_peer_give_up_drm);
+
+	if (drm)
+		drm_kms_helper_hotplug_event(drm);
+}
+
+void dcp_peer_give_up(struct apple_dcp *dcp, int err)
+{
+	/*
+	 * Not a pair that failed: the display was not there for the mode set
+	 * (the firmware had it unplugged during an HDMI HPD blink, -ENOENT),
+	 * no pair was reserved yet (-EINVAL) or the pair was busy. The mode
+	 * set after the replug pairs again.
+	 */
+	if (err == -ENOENT || err == -EINVAL || err == -EBUSY || err == -EAGAIN) {
+		dev_info(dcp->dev, "paired mode set failed (%d), not giving up the pair\n", err);
+		return;
+	}
+	if (xchg(&dcp_peer_given_up, true))
+		return;
+	dev_warn(dcp->dev, "dual pipe failed (%d): paired modes off until reboot\n", err);
+	if (dcp->crtc) {
+		WRITE_ONCE(dcp_peer_give_up_drm, dcp->crtc->base.dev);
+		schedule_work(&dcp_peer_give_up_wq);
+	}
+}
+
 bool dcp_peer_tiling_state_v27(struct apple_dcp *dcp, bool write,
 			      u32 event, u32 param, u32 *value)
 {
@@ -197,6 +255,10 @@ bool dcp_peer_tiling_state_v27(struct apple_dcp *dcp, bool write,
 	 */
 	if (!dcp->peer_tiling.vftg || !peer->peer_tiling.vftg)
 		return false;
+	if (!write && param == 11 && READ_ONCE(peer_param11) >= 0) {
+		*value = READ_ONCE(peer_param11);
+		return true;
+	}
 	if (write)
 		return dcp_peer_tiling_set(&dcp->peer_tiling,
 					      &peer->peer_tiling, event, param, *value);
@@ -312,7 +374,7 @@ static bool dcp_peer_eligible_locked(struct apple_dcp *dcp, const struct dptx_po
 				     struct apple_dcp *p)
 {
 	lockdep_assert_held(&dcp_peer_lock);
-	return p->active && !p->crashed && !p->peer_unbinding &&
+	return !READ_ONCE(dcp_peer_given_up) && p->active && !p->crashed && !p->peer_unbinding &&
 	       !p->peer_owner && !p->peer_reserved && !p->fixed_phy &&
 	       READ_ONCE(p->ext_idle_state) != DCP_EXT_IDLE_FAILED &&
 	       READ_ONCE(p->ext_idle_state) != DCP_EXT_IDLE_CLOSED &&
@@ -329,6 +391,40 @@ static bool dcp_peer_eligible_locked(struct apple_dcp *dcp, const struct dptx_po
 	       p->hw.v27_dual_pipe_peer;
 }
 
+/*
+ * The engine "apple,dual-pipe-peer" names, if the node has one: on T6034 the
+ * synchronised pipe pairs are fixed (macOS pairs dispext0 with dispext3 and
+ * dispext1 with dispext2), and another pairing never leaves the sync wait.
+ */
+static bool dcp_peer_node_allowed(struct apple_dcp *dcp, struct apple_dcp *p)
+{
+	struct device_node *np;
+	bool ok;
+
+	np = of_parse_phandle(dcp->dev->of_node, "apple,dual-pipe-peer", 0);
+	if (!np)
+		return true;
+	ok = np == p->dev->of_node;
+	of_node_put(np);
+	return ok;
+}
+
+/*
+ * The crossbar UFP the allocation names an engine by. macOS on the J516m
+ * (T6034) fills DisplayAllocation MainUFP 0 / PeerUFP 3 for dispext0 +
+ * dispext3, the dispext number; with "apple,dual-pipe-peer" (LOCAL) take it
+ * from the dcpextN alias, else the DCP index as before.
+ */
+static u32 dcp_peer_ufp(struct apple_dcp *dcp)
+{
+	int id;
+
+	if (!of_property_present(dcp->dev->of_node, "apple,dual-pipe-peer"))
+		return dcp->index;
+	id = of_alias_get_id(dcp->dev->of_node, "dcpext");
+	return id >= 0 ? id : dcp->index;
+}
+
 static struct apple_dcp *dcp_peer_find_locked(struct apple_dcp *dcp,
 					      const struct dptx_port *port)
 {
@@ -338,8 +434,21 @@ static struct apple_dcp *dcp_peer_find_locked(struct apple_dcp *dcp,
 	drm_for_each_crtc(crtc, dcp->crtc->base.dev) {
 		struct apple_dcp *p = platform_get_drvdata(to_apple_crtc(crtc)->dcp);
 
-		if (!p || !dcp_peer_eligible_locked(dcp, port, p))
+		if (!p || p == dcp || !dcp_peer_node_allowed(dcp, p))
 			continue;
+		if (!dcp_peer_eligible_locked(dcp, port, p)) {
+			if (of_property_present(dcp->dev->of_node, "apple,dual-pipe-peer"))
+				dev_dbg(dcp->dev,
+					"fixed peer %s not eligible: active %d crashed %d owner %d reserved %d fixed_phy %d idle %d index %u/%u die %u/%u fw %d port %d width %u/%u rate %llu/%llu dual %d\n",
+					dev_name(p->dev), p->active, p->crashed, !!p->peer_owner,
+					!!p->peer_reserved, p->fixed_phy,
+					READ_ONCE(p->ext_idle_state), dcp->index, p->index,
+					dcp->dptx_die, p->dptx_die, p->fw_compat,
+					p->dptxport[0].enabled, p->dptxport[0].caps.width,
+					port->caps.width, (u64)p->dptxport[0].caps.total_rate,
+					(u64)port->caps.total_rate, p->hw.v27_dual_pipe_peer);
+			continue;
+		}
 		if (!peer || dcp_peer_preferred(p->nr_typec_routes, p->index,
 						peer->nr_typec_routes, peer->index))
 			peer = p;
@@ -840,8 +949,10 @@ reply:
 	 * The extra pipe count supplies byte8. This is full dual-pipe, so the
 	 * T6050 limited-dual-pipe flag (byte9 bit1) remains clear.
 	 */
-	r->primary_id = cpu_to_le32(dcp->index);
-	r->peer_id = cpu_to_le32(peer->index);
+	r->primary_id = cpu_to_le32(dcp_peer_ufp(dcp));
+	r->peer_id = cpu_to_le32(dcp_peer_ufp(peer));
+	dev_dbg(dcp->dev, "allocation: main UFP %u, peer UFP %u\n",
+		 le32_to_cpu(r->primary_id), le32_to_cpu(r->peer_id));
 	r->extra_pipes = extra;
 	r->flags &= ~3;
 	mutex_unlock(&dcp_peer_lock);
