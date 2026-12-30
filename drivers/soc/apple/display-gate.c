@@ -424,6 +424,20 @@ static const struct gate_soc *gate_soc __initdata;
  * T6034's external processors take the T6031 27.2 firmware-ready handoff
  * when the boot loader marks them (apple,t6031-dcpext-firmware-ready).
  */
+/*
+ * Local: apple_dcpext_routed_only on the kernel command line leaves the
+ * external engines with no port of their own disabled, should the extra
+ * ones aura hands off for dual-pipe modes keep a T6034 from booting.
+ */
+static bool gate_dcpext_only_routed __initdata;
+
+static int __init gate_dcpext_routed_only(char *arg)
+{
+	gate_dcpext_only_routed = true;
+	return 0;
+}
+early_param("apple_dcpext_routed_only", gate_dcpext_routed_only);
+
 static bool __init gate_t6031_family(void)
 {
 	return gate_soc == &gate_t6031 || gate_soc == &gate_t6034;
@@ -491,6 +505,26 @@ static bool __init gate_marked(const struct device_node *np)
 	u32 val;
 
 	return !of_property_read_u32(np, gate_soc->marker, &val) && val == 1;
+}
+
+/* LOCAL: the crossbars this gate enabled, for sibling dcpexts that share them. */
+static const struct device_node *gate_xbars_enabled[16] __initdata;
+
+static bool __init gate_xbar_enabled_here(const struct device_node *np)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(gate_xbars_enabled); i++)
+		if (gate_xbars_enabled[i] == np)
+			return true;
+	return false;
+}
+
+static void __init gate_xbar_note(const struct device_node *np)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(gate_xbars_enabled); i++)
+		if (!gate_xbars_enabled[i]) {
+			gate_xbars_enabled[i] = np;
+			return;
+		}
 }
 
 static bool __init gate_disabled(const struct device_node *np)
@@ -2410,6 +2444,8 @@ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_n
 	const char *ready_prop = is_t6031 ? "apple,t6031-dcpext-firmware-ready"
 					  : "apple,t8122-dcpext-firmware-ready";
 	int share_dart, ret, i, nxbar = 0;
+	unsigned int ext_n = 0;
+	char ext_entry[16] = "report@11";
 	u32 ready;
 
 	if (!gate_disabled(np)) {
@@ -2419,6 +2455,10 @@ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_n
 	if (of_property_read_u32(np, ready_prop, &ready) ||
 	    (ready != 1 && ready != 2)) {
 		gate_ext_refuse(np, "the boot loader did not reserve its firmware");
+		return;
+	}
+	if (gate_dcpext_only_routed && is_t6031 && !of_property_present(np, "phys")) {
+		gate_ext_refuse(np, "it drives no port (apple_dcpext_routed_only)");
 		return;
 	}
 	if (is_t6031 ? !apple_t6031_dcpext_v27_2(np)
@@ -2462,9 +2502,15 @@ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_n
 					       i, &args))
 			break;
 		xbar[i] = args.np;
+		/*
+		 * LOCAL: on T6031 several dcpexts share each ATC's crossbar
+		 * (dcpext0 state 0, dcpext1 state 2): one a sibling enabled
+		 * here already is fine.
+		 */
 		if (args.args_count != 1 || args.args[0] ||
 		    !of_device_is_compatible(xbar[i], "apple,t6020-display-crossbar") ||
-		    !gate_disabled(xbar[i]))
+		    (!gate_disabled(xbar[i]) &&
+		     !(is_t6031 && gate_xbar_enabled_here(xbar[i]))))
 			break;
 		common[i] = gate_t8122_atc_common(xbar[i]);
 		if (!common[i])
@@ -2477,15 +2523,25 @@ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_n
 	}
 	ps = of_parse_phandle(np, "power-domains", 0);
 	if (is_t6031) {
+		char cpu_label[16];
+
+		/*
+		 * dispextN_fe under dispextN_cpu. Local: N other than 0 for the
+		 * engines with no port, handed off for merged modes; their PMP
+		 * DISPEXT request is report@(0x11 + N).
+		 */
 		if (!ps || !of_device_is_compatible(ps, gate_soc->pwrstate_compat) ||
 		    of_property_read_string(ps, "label", &label) ||
-		    strcmp(label, "dispext0_fe")) {
-			gate_ext_refuse(np, "its power state is not dispext0_fe");
+		    sscanf(label, "dispext%u_fe", &ext_n) != 1 || ext_n > 3 ||
+		    strcmp(label + strlen("dispextN"), "_fe")) {
+			gate_ext_refuse(np, "its power state is not dispextN_fe");
 			goto put;
 		}
+		snprintf(cpu_label, sizeof(cpu_label), "dispext%u_cpu", ext_n);
+		snprintf(ext_entry, sizeof(ext_entry), "report@%x", 0x11 + ext_n);
 		ps_cpu = gate_ps_parent(ps);
-		if (!gate_ps_is(ps_cpu, "dispext0_cpu")) {
-			gate_ext_refuse(np, "its parent power state is not dispext0_cpu");
+		if (!gate_ps_is(ps_cpu, cpu_label)) {
+			gate_ext_refuse(np, "its parent power state is not its dispextN_cpu");
 			goto put;
 		}
 	} else if (!ps || !of_device_is_compatible(ps, gate_soc->pwrstate_compat) ||
@@ -2502,7 +2558,7 @@ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_n
 	 * apple,pmp-report, and nothing requests it yet.
 	 */
 	entry = gate_reuse.report && gate_soc->dispext_entry ?
-		(is_t6031 ? gate_report_entry_any(gate_reuse.report, gate_soc->dispext_entry)
+		(is_t6031 ? gate_report_entry_any(gate_reuse.report, ext_entry)
 			  : gate_report_entry(gate_reuse.report, gate_soc->dispext_entry)) : NULL;
 	link = of_parse_phandle(np, "apple,pmp-report", 0);
 	of_node_put(link);
@@ -2564,8 +2620,11 @@ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_n
 	 * ps_atcN_common on.
 	 */
 	for (i = 0; i < nxbar && !ret; i++) {
-		if (!gate_node_in(xbar, i, xbar[i]))
+		if (!gate_node_in(xbar, i, xbar[i]) && !gate_xbar_enabled_here(xbar[i])) {
 			ret = of_changeset_update_prop_string(cs, xbar[i], "status", "okay");
+			if (!ret)
+				gate_xbar_note(xbar[i]);
+		}
 		if (!ret && !gate_node_in(common, i, common[i]) &&
 		    !of_device_is_compatible(xbar[i], "apple,t8122-display-crossbar") &&
 		    !of_device_is_compatible(xbar[i], "apple,t6031-display-crossbar") &&
